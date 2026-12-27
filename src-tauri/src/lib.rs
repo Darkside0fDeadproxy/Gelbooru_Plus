@@ -61,7 +61,7 @@ async fn api_backup_export(State(st): State<AppState>) -> Response {
                 .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
             Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
         },
-        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
