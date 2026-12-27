@@ -186,6 +186,28 @@ window.openSettingsModal = async function () {
     const footer = modal.querySelector('.flex.justify-end');
     if (footer) footer.prepend(btn);
   }
+  if (!document.getElementById('backup-section')) {
+    const box = document.createElement('div');
+    box.id = 'backup-section';
+    box.className = 'border-t border-slate-200 pt-3 space-y-2';
+    box.innerHTML = `
+      <div class="text-xs font-semibold text-slate-600">Backup &amp; Merge (Following + Favorites)</div>
+      <div class="flex flex-wrap gap-2">
+        <button type="button" onclick="exportBackup()"
+          class="flex-1 px-3 py-1.5 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded text-xs font-semibold cursor-pointer">
+          Export Backup (.json)
+        </button>
+        <button type="button" onclick="document.getElementById('backup-file-input').click()"
+          class="flex-1 px-3 py-1.5 bg-[#e8f1ff] hover:bg-[#d5e6ff] text-[#0058c7] border border-[#bcd6ff] rounded text-xs font-semibold cursor-pointer">
+          Import &amp; Merge (.json / .db)
+        </button>
+        <input id="backup-file-input" type="file" accept=".json,.db,application/json,application/octet-stream"
+          class="hidden" onchange="importBackupFile(this)" />
+      </div>
+    `;
+    const footer = modal.querySelector('.flex.justify-end');
+    if (footer) footer.before(box);
+  }
   modal.classList.remove('hidden');
 };
 
@@ -195,6 +217,38 @@ window.closeSettingsModal = function () {
 
 window.testNotification = async function () {
   await apiFetch('/api/system/test-notification', { method: 'POST' });
+};
+
+window.exportBackup = async function () {
+  if (window.__TAURI__?.core?.invoke) {
+    try {
+      await window.__TAURI__.core.invoke('export_backup');
+      return;
+    } catch {}
+  }
+  window.open(`${API_BASE}/api/backup/export`, '_blank');
+};
+
+window.importBackupFile = async function (input) {
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  try {
+    const buf = await file.arrayBuffer();
+    const res = await apiFetch('/api/backup/import', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: buf
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Import failed');
+    alert(`Merge complete!\n• New artists added: ${data.added_artists}\n• New favorites added: ${data.added_favorites}`);
+    refreshNewBadge();
+    if (state.view === 'following') loadFollowingView();
+    else if (state.view === 'favorites') loadFavoritesView({ tab: 'local' });
+  } catch (err) {
+    alert(`Import failed: ${err.message}`);
+  }
 };
 
 window.saveSettingsModal = async function () {
