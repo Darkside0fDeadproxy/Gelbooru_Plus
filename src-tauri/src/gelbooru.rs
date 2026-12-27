@@ -377,7 +377,7 @@ pub async fn import_account_favorites(
                 height: as_i64(p.get("height")),
                 rating: as_str(p.get("rating")),
                 source: as_str(p.get("source")),
-                all_tags: tags_str,
+                all_tags: tags_str.clone(),
                 artist_tags: join_type(1),
                 character_tags: join_type(4),
                 copyright_tags: join_type(3),
