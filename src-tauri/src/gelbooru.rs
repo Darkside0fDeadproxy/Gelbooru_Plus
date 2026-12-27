@@ -182,21 +182,21 @@ pub async fn sync_artist(
 pub async fn run_following_update_check(
     client: &reqwest::Client,
     db: &Db,
-) -> (usize, usize) {
+) -> (usize, Vec<(String, i64)>) {
     let tags = db.list_followed_tag_names();
     if tags.is_empty() {
-        return (0, 0);
+        return (0, Vec::new());
     }
     let total = tags.len();
-    let mut updated = 0;
+    let mut updates = Vec::new();
     for tag in tags {
         if let Ok(newly_uploaded) = sync_artist(client, db, &tag, false).await {
             if newly_uploaded > 0 {
-                updated += 1;
+                updates.push((tag, newly_uploaded));
             }
         }
     }
-    (total, updated)
+    (total, updates)
 }
 
 fn parse_fav_timestamp(added: Option<&Value>) -> String {
