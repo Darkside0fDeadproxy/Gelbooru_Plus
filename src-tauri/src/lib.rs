@@ -2,13 +2,14 @@ mod db;
 mod gelbooru;
 
 use axum::{
-    body::Body,
-    extract::{Path as AxumPath, Query, State},
+    body::{Body, Bytes},
+    extract::{DefaultBodyLimit, Path as AxumPath, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
     Json, Router,
 };
+use tauri_plugin_opener::OpenerExt;
 use db::{Db, FavoriteRow};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -36,6 +37,67 @@ struct AppPort(u16);
 #[tauri::command]
 fn get_api_base(port: tauri::State<'_, AppPort>) -> String {
     format!("http://127.0.0.1:{}", port.0)
+}
+
+#[tauri::command]
+fn export_backup(app: tauri::AppHandle, port: tauri::State<'_, AppPort>) -> Result<(), String> {
+    let url = format!("http://127.0.0.1:{}/api/backup/export", port.0);
+    app.opener()
+        .open_url(&url, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+async fn api_backup_export(State(st): State<AppState>) -> Response {
+    match st.db.export_backup() {
+        Ok(bundle) => match serde_json::to_vec_pretty(&bundle) {
+            Ok(json) => Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"gelbooru_backup.json\"",
+                )
+                .body(Body::from(json))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+            Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        },
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn api_backup_import(State(st): State<AppState>, bytes: Bytes) -> Response {
+    if bytes.is_empty() {
+        return json_err(StatusCode::BAD_REQUEST, "Empty backup file");
+    }
+    let db = st.db.clone();
+    let res = tokio::task::spawn_blocking(move || -> Result<(usize, usize), String> {
+        let bundle = if bytes.starts_with(b"SQLite format 3\0") {
+            let tmp = std::env::temp_dir().join(format!(
+                "gelbooru_import_{}.db",
+                chrono::Utc::now().timestamp_millis()
+            ));
+            std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
+            let loaded = Db::read_sqlite_as_bundle(&tmp);
+            let _ = std::fs::remove_file(&tmp);
+            loaded?
+        } else {
+            serde_json::from_slice::<db::BackupBundle>(&bytes)
+                .map_err(|e| format!("Invalid JSON backup: {e}"))?
+        };
+        db.merge_backup(bundle)
+    })
+    .await;
+
+    match res {
+        Ok(Ok((added_artists, added_favs))) => Json(json!({
+            "ok": true,
+            "added_artists": added_artists,
+            "added_favorites": added_favs
+        }))
+        .into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
 }
 
 fn json_err(status: StatusCode, msg: impl Into<String>) -> Response {
@@ -580,8 +642,9 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(AppPort(bound_port))
-        .invoke_handler(tauri::generate_handler![get_api_base])
+        .invoke_handler(tauri::generate_handler![get_api_base, export_backup])
         .setup(move |app| {
             if let Ok(PermissionState::Prompt) = app.notification().permission_state() {
                 let _ = app.notification().request_permission();
@@ -635,6 +698,9 @@ pub fn run() {
                 .route("/api/favorites/{id}", delete(api_favorites_del))
                 .route("/api/account/favorites", get(api_account_favorites))
                 .route("/api/account/import-favorites", post(api_account_import))
+                .route("/api/backup/export", get(api_backup_export))
+                .route("/api/backup/import", post(api_backup_import))
+                .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
                 .layer(CorsLayer::permissive())
                 .with_state(state);
 
