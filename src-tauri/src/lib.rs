@@ -21,11 +21,14 @@ use std::time::Duration;
 use tauri::Manager;
 use tower_http::cors::CorsLayer;
 use url::Url;
+use tauri::plugin::PermissionState;
+use tauri_plugin_notification::NotificationExt;
 
 #[derive(Clone)]
 struct AppState {
     db: Arc<Db>,
     client: reqwest::Client,
+    app_handle: tauri::AppHandle,
 }
 
 struct AppPort(u16);
@@ -350,9 +353,39 @@ async fn api_following_seen(
     }
 }
 
+fn notify_artist_updates(app: &tauri::AppHandle, updates: &[(String, i64)]) {
+    if updates.is_empty() {
+        return;
+    }
+    let body = updates
+        .iter()
+        .take(5)
+        .map(|(tag, n)| format!("{} (+{} new)", tag.replace('_', " "), n))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let _ = app
+        .notification()
+        .builder()
+        .title("New Illustrations from Followed Artists!")
+        .body(&body)
+        .show();
+}
+
+async fn api_test_notification(State(st): State<AppState>) -> Json<Value> {
+    let res = st
+        .app_handle
+        .notification()
+        .builder()
+        .title("Gelbooru+ Notifications Ready")
+        .body("You will be notified when followed artists upload new illustrations.")
+        .show();
+    Json(json!({ "ok": res.is_ok() }))
+}
+
 async fn api_following_check(State(st): State<AppState>) -> Json<Value> {
-    let (checked, updated) = gelbooru::run_following_update_check(&st.client, &st.db).await;
-    Json(json!({ "ok": true, "checked": checked, "updated": updated }))
+    let (checked, updates) = gelbooru::run_following_update_check(&st.client, &st.db).await;
+    notify_artist_updates(&st.app_handle, &updates);
+    Json(json!({ "ok": true, "checked": checked, "updated": updates.len() }))
 }
 
 async fn api_favorites_list(
@@ -546,9 +579,14 @@ pub fn run() {
     let bound_port = std_listener.local_addr().unwrap().port();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .manage(AppPort(bound_port))
         .invoke_handler(tauri::generate_handler![get_api_base])
         .setup(move |app| {
+            if let Ok(PermissionState::Prompt) = app.notification().permission_state() {
+                let _ = app.notification().request_permission();
+            }
+
             let db_path = if PathBuf::from("local_booru.db").exists() {
                 PathBuf::from("local_booru.db")
             } else {
@@ -573,11 +611,13 @@ pub fn run() {
             let state = AppState {
                 db: db.clone(),
                 client: client.clone(),
+                app_handle: app.handle().clone(),
             };
 
             let router = Router::new()
                 .route("/api/system/info", get(api_system_info))
                 .route("/api/system/settings", post(api_save_settings))
+                .route("/api/system/test-notification", post(api_test_notification))
                 .route("/api/proxy", get(api_proxy))
                 .route("/api/posts", get(api_posts))
                 .route("/api/posts/{id}", get(api_post_detail))
@@ -604,11 +644,13 @@ pub fn run() {
                 let _ = axum::serve(listener, router).await;
             });
 
+            let poll_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 loop {
                     let mins = db.get_settings().poll_minutes.max(1);
                     tokio::time::sleep(Duration::from_secs(mins * 60)).await;
-                    let _ = gelbooru::run_following_update_check(&client, &db).await;
+                    let (_, updates) = gelbooru::run_following_update_check(&client, &db).await;
+                    notify_artist_updates(&poll_handle, &updates);
                 }
             });
 
