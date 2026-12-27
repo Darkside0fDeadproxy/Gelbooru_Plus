@@ -557,3 +557,185 @@ impl Db {
         })
     }
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TagCacheRow {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub tag_type: i32,
+    #[serde(default)]
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupBundle {
+    #[serde(default = "default_backup_ver")]
+    pub version: u32,
+    #[serde(default)]
+    pub followed_artists: Vec<FollowedArtistRow>,
+    #[serde(default)]
+    pub favorites: Vec<FavoriteRow>,
+    #[serde(default)]
+    pub tag_cache: Vec<TagCacheRow>,
+}
+
+fn default_backup_ver() -> u32 {
+    1
+}
+
+impl Db {
+    pub fn export_backup(&self) -> Result<BackupBundle, String> {
+        let (followed_artists, _) = self.list_followed_artists()?;
+        let (favorites, _) = self.list_favorites("", "", "", "favorited_desc")?;
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT name, type, count FROM tag_cache")
+            .map_err(|e| e.to_string())?;
+        let tag_cache: Vec<TagCacheRow> = stmt
+            .query_map([], |r| {
+                Ok(TagCacheRow {
+                    name: r.get(0)?,
+                    tag_type: r.get(1)?,
+                    count: r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .collect();
+        Ok(BackupBundle {
+            version: 1,
+            followed_artists,
+            favorites,
+            tag_cache,
+        })
+    }
+
+    pub fn read_sqlite_as_bundle(path: &Path) -> Result<BackupBundle, String> {
+        let ext_db = Self::open(path)?;
+        ext_db.export_backup()
+    }
+
+    pub fn merge_backup(&self, bundle: BackupBundle) -> Result<(usize, usize), String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let mut new_artists = 0usize;
+        let mut new_favs = 0usize;
+
+        for a in bundle.followed_artists {
+            let existing: Option<(i64, i64, i64)> = tx
+                .query_row(
+                    "SELECT last_seen_post_id, latest_post_id, new_count
+                     FROM followed_artists WHERE tag_name = ?1",
+                    params![a.tag_name],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+
+            let p_json = if a.previews_json.trim().is_empty() {
+                serde_json::to_string(&a.previews).unwrap_or_else(|_| "[]".into())
+            } else {
+                a.previews_json
+            };
+
+            if let Some((old_seen, old_latest, old_new)) = existing {
+                let merged_seen = old_seen.max(a.last_seen_post_id);
+                let merged_latest = old_latest.max(a.latest_post_id);
+                let merged_new = if merged_seen >= merged_latest {
+                    0
+                } else {
+                    old_new.max(a.new_count)
+                };
+                if a.latest_post_id > old_latest {
+                    tx.execute(
+                        "UPDATE followed_artists
+                         SET last_seen_post_id = ?1, latest_post_id = ?2, new_count = ?3,
+                             previews_json = ?4, last_checked_at = COALESCE(?5, last_checked_at)
+                         WHERE tag_name = ?6",
+                        params![merged_seen, merged_latest, merged_new, p_json, a.last_checked_at, a.tag_name],
+                    )
+                    .map_err(|e| e.to_string())?;
+                } else {
+                    tx.execute(
+                        "UPDATE followed_artists
+                         SET last_seen_post_id = ?1, new_count = ?2
+                         WHERE tag_name = ?3",
+                        params![merged_seen, merged_new, a.tag_name],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+            } else {
+                tx.execute(
+                    "INSERT INTO followed_artists (
+                        tag_name, last_seen_post_id, latest_post_id, new_count,
+                        previews_json, followed_at, last_checked_at
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, CURRENT_TIMESTAMP), ?7)",
+                    params![
+                        a.tag_name, a.last_seen_post_id, a.latest_post_id,
+                        a.new_count, p_json, a.followed_at, a.last_checked_at
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+                new_artists += 1;
+            }
+        }
+
+        for f in bundle.favorites {
+            let exists: Option<i64> = tx
+                .query_row(
+                    "SELECT 1 FROM favorites WHERE post_id = ?1",
+                    params![f.post_id],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            if exists.is_none() {
+                new_favs += 1;
+            }
+            tx.execute(
+                "INSERT INTO favorites (
+                    post_id, preview_url, sample_url, file_url, width, height, rating, source,
+                    all_tags, artist_tags, character_tags, copyright_tags, collection_name,
+                    note, posted_at, favorited_at
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,COALESCE(?16, CURRENT_TIMESTAMP))
+                 ON CONFLICT(post_id) DO UPDATE SET
+                    collection_name = CASE
+                        WHEN favorites.collection_name IN ('', 'Uncategorized', 'Imported from Gelbooru')
+                             AND excluded.collection_name NOT IN ('', 'Uncategorized', 'Imported from Gelbooru')
+                        THEN excluded.collection_name
+                        ELSE favorites.collection_name
+                    END,
+                    note = CASE
+                        WHEN TRIM(COALESCE(favorites.note, '')) = '' AND TRIM(COALESCE(excluded.note, '')) != ''
+                        THEN excluded.note
+                        ELSE favorites.note
+                    END,
+                    artist_tags = CASE WHEN TRIM(COALESCE(favorites.artist_tags, '')) = '' THEN excluded.artist_tags ELSE favorites.artist_tags END,
+                    character_tags = CASE WHEN TRIM(COALESCE(favorites.character_tags, '')) = '' THEN excluded.character_tags ELSE favorites.character_tags END,
+                    copyright_tags = CASE WHEN TRIM(COALESCE(favorites.copyright_tags, '')) = '' THEN excluded.copyright_tags ELSE favorites.copyright_tags END",
+                params![
+                    f.post_id, f.preview_url, f.sample_url, f.file_url,
+                    f.width, f.height, f.rating, f.source, f.all_tags,
+                    f.artist_tags, f.character_tags, f.copyright_tags,
+                    f.collection_name, f.note, f.posted_at, f.favorited_at
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        for t in bundle.tag_cache {
+            tx.execute(
+                "INSERT INTO tag_cache (name, type, count, updated_at)
+                 VALUES (?1, ?2, ?3, CURRENT_TIMESTAMP)
+                 ON CONFLICT(name) DO UPDATE SET
+                   type = excluded.type,
+                   count = MAX(tag_cache.count, excluded.count)",
+                params![t.name, t.tag_type, t.count],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok((new_artists, new_favs))
+    }
+}
