@@ -45,6 +45,7 @@ jobs:
           cargo tauri icon icon.svg
           mkdir -p src-tauri/gen/android/app/src/main/java/com/gelbooruplus/app
           cp android/MediaSaver.java src-tauri/gen/android/app/src/main/java/com/gelbooruplus/app/MediaSaver.java
+          echo '-keep class com.gelbooruplus.app.MediaSaver { *; }' >> src-tauri/gen/android/app/proguard-rules.pro
           sed -i 's|usesCleartextTraffic="${usesCleartextTraffic}"|usesCleartextTraffic="true"|g' src-tauri/gen/android/app/src/main/AndroidManifest.xml
           cargo tauri android build --apk --target aarch64 --ci
 
