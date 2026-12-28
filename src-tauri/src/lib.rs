@@ -758,6 +758,7 @@ pub fn run() {
                 .route("/api/account/favorites", get(api_account_favorites))
                 .route("/api/account/import-favorites", post(api_account_import))
                 .route("/api/backup/export", get(api_backup_export))
+                .route("/api/backup/import", post(api_backup_import))
                 .route("/api/download/items", post(api_download_items))
                 .route("/api/download/artist", post(api_download_artist))
                 .route("/api/download/status", get(api_download_status))
