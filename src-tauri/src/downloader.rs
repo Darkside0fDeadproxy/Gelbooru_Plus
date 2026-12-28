@@ -333,6 +333,7 @@ async fn download_one(
                 None => e.to_string(),
             }
         })?;
+        file.write_all(&chunk).await.map_err(|e| e.to_string())?;
     }
     file.flush().await.map_err(|e| e.to_string())?;
     drop(file);
