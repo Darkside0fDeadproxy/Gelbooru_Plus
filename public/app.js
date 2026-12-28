@@ -240,8 +240,10 @@ window.importBackupFile = async function (input) {
       headers: { 'Content-Type': 'application/octet-stream' },
       body: buf
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || 'Import failed');
+    const raw = await res.text();
+    let data = {};
+    try { data = raw ? JSON.parse(raw) : {}; } catch {}
+    if (!res.ok) throw new Error(data.error || raw || `HTTP ${res.status}`);
     alert(`Merge complete!\n• New artists added: ${data.added_artists}\n• New favorites added: ${data.added_favorites}`);
     refreshNewBadge();
     if (state.view === 'following') loadFollowingView();
