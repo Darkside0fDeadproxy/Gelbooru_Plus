@@ -284,10 +284,12 @@ async function loadPosts(reset = false) {
     mainEl.innerHTML = `
       <div class="flex flex-wrap items-center justify-between gap-2 mb-3 text-xs text-slate-600">
         <div id="posts-meta">Loading posts...</div>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
           <span>Jump to Page:</span>
           <input id="jump-page" type="number" min="1" value="${state.pid + 1}" class="w-14 border border-slate-300 rounded px-1.5 py-0.5 text-center" />
           <button onclick="jumpToPage()" class="bg-[#006ffa] text-white px-2 py-0.5 rounded cursor-pointer">Go</button>
+          <button id="btn-toggle-select" onclick="toggleSelectMode()" class="border border-[#006ffa] text-[#006ffa] px-2 py-0.5 rounded cursor-pointer">Select</button>
+          ${(() => { const t = state.tags.split(/\s+/).find(x => x && !x.startsWith('rating:')); return t ? `<button data-tag="${esc(t)}" onclick="downloadArtistAll(this.dataset.tag)" class="bg-[#006ffa] text-white px-2 py-0.5 rounded cursor-pointer">&darr; Download All</button>` : ''; })()}
         </div>
       </div>
       <div id="posts-container" class="space-y-4"></div>
@@ -331,8 +333,9 @@ async function loadPosts(reset = false) {
       grid.innerHTML = batch.map(p => {
         const thumb = proxyUrl(p.preview_url || p.sample_url || p.file_url);
         const isVideo = /\.(mp4|webm)$/i.test(p.file_url || '');
+        cachePostItem(p);
         return `
-          <div onclick="navigate('post', { postId: ${p.id} })"
+          <div data-card-id="${p.id}" onclick="handleCardClick(${p.id})"
                class="group relative aspect-square bg-slate-100 border border-slate-200 rounded overflow-hidden cursor-pointer hover:border-[#006ffa]">
             <img src="${thumb}" loading="lazy" class="w-full h-full object-cover group-hover:scale-105 transition-transform" />
             ${isVideo ? '<span class="absolute top-1 left-1 bg-black/70 text-white text-[10px] px-1 rounded">VIDEO</span>' : ''}
@@ -407,6 +410,7 @@ async function loadPostDetail(postId) {
 
     const p = data.post;
     state.activePost = p;
+    state.activeArtists = (data.artists || []).map(a => a.name);
     const isVideo = /\.(mp4|webm)$/i.test(p.file_url || '');
     const isGif = /\.gif$/i.test(p.file_url || '');
 
@@ -493,6 +497,10 @@ async function loadPostDetail(postId) {
             </button>
             <span class="text-slate-300">|</span>
             ${followButtonsHtml}
+            <span class="text-slate-300">|</span>
+            <button onclick="downloadCurrentPost()" class="text-[#006ffa] font-semibold hover:underline cursor-pointer">
+              &darr; Download
+            </button>
           </div>
 
           <div id="fav-organizer" class="${data.is_favorited ? '' : 'hidden'} bg-[#f4f8ff] border border-[#cfe2ff] rounded p-3 text-sm space-y-2">
@@ -706,6 +714,10 @@ async function loadFollowingView() {
                 <button data-tag="${esc(a.tag_name)}" onclick="markArtistSeen(this.dataset.tag)"
                   class="text-xs text-[#006ffa] hover:underline cursor-pointer">Mark seen</button>
               ` : ''}
+              <button data-tag="${esc(a.tag_name)}" onclick="downloadArtistAll(this.dataset.tag)"
+               class="border border-[#006ffa] text-[#006ffa] hover:bg-[#e8f1ff] text-xs font-semibold px-2.5 py-1 rounded-full cursor-pointer">
+               &darr; Download All
+              </button>
               <button data-tag="${esc(a.tag_name)}" onclick="unfollowFromList(this.dataset.tag)"
                 class="bg-[#006ffa] hover:bg-red-500 text-white text-xs font-semibold px-4 py-1.5 rounded-full cursor-pointer transition">
                 Following
@@ -952,3 +964,156 @@ resolveApiBase().then(async () => {
   refreshNewBadge();
   loadPosts(true);
 });
+
+// ================= DOWNLOAD MANAGER & MULTI-SELECT =================
+const dlState = { selectMode: false, selected: {}, lookup: {}, timer: null };
+
+function cachePostItem(p) {
+  const id = Number(p.id || p.post_id);
+  const tagHint = (state.tags || '').split(/\s+/).find(t => t && !t.startsWith('rating:')) || '';
+  dlState.lookup[id] = {
+    id,
+    file_url: p.file_url || '',
+    sample_url: p.sample_url || '',
+    artist: (p.artist_tags || '').split(/\s+/)[0] || tagHint
+  };
+}
+
+window.toggleSelectMode = function () {
+  dlState.selectMode = !dlState.selectMode;
+  if (!dlState.selectMode) dlState.selected = {};
+  const btn = document.getElementById('btn-toggle-select');
+  if (btn) {
+    btn.textContent = dlState.selectMode ? 'Cancel Select' : 'Select';
+    btn.className = dlState.selectMode
+      ? 'bg-red-500 text-white px-2 py-0.5 rounded cursor-pointer'
+      : 'border border-[#006ffa] text-[#006ffa] px-2 py-0.5 rounded cursor-pointer';
+  }
+  syncSelectionVisuals();
+};
+
+window.handleCardClick = function (id) {
+  if (!dlState.selectMode) return navigate('post', { postId: id });
+  if (dlState.selected[id]) delete dlState.selected[id];
+  else if (dlState.lookup[id]) dlState.selected[id] = dlState.lookup[id];
+  syncSelectionVisuals();
+};
+
+function selectAllVisible() {
+  Object.values(dlState.lookup).forEach(item => { dlState.selected[item.id] = item; });
+  syncSelectionVisuals();
+}
+
+function syncSelectionVisuals() {
+  document.querySelectorAll('[data-card-id]').forEach(el => {
+    const id = Number(el.dataset.cardId);
+    const chosen = Boolean(dlState.selected[id]);
+    el.classList.toggle('ring-2', chosen);
+    el.classList.toggle('ring-[#006ffa]', chosen);
+    el.querySelector('.sel-badge')?.remove();
+    if (chosen) {
+      const b = document.createElement('span');
+      b.className = 'sel-badge absolute bottom-1 right-1 bg-[#006ffa] text-white text-xs font-bold w-5 h-5 rounded-full flex items-center justify-center shadow';
+      b.textContent = '✓';
+      el.appendChild(b);
+    }
+  });
+  let bar = document.getElementById('select-action-bar');
+  const count = Object.keys(dlState.selected).length;
+  if (!dlState.selectMode) { bar?.remove(); return; }
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'select-action-bar';
+    bar.className = 'fixed bottom-3 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white px-3 py-2 rounded-full shadow-lg flex items-center gap-2 text-xs';
+    document.body.appendChild(bar);
+  }
+  bar.innerHTML = `
+    <span class="font-semibold">${count} selected</span>
+    <button onclick="selectAllVisible()" class="bg-white/20 px-2 py-1 rounded-full cursor-pointer">All</button>
+    <button ${count === 0 ? 'disabled' : ''} onclick="downloadSelectedItems()" class="bg-[#006ffa] disabled:opacity-40 px-3 py-1 rounded-full font-semibold cursor-pointer">&darr; Download</button>
+    <button onclick="toggleSelectMode()" class="text-slate-300 px-1.5 cursor-pointer">&times;</button>
+  `;
+}
+
+window.downloadCurrentPost = async function () {
+  const p = state.activePost;
+  if (!p) return;
+  const item = {
+    id: Number(p.id),
+    file_url: p.file_url || '',
+    sample_url: p.sample_url || '',
+    artist: (state.activeArtists && state.activeArtists[0]) || ''
+  };
+  await startDownloadReq('/api/download/items', { items: [item], label: `Post #${p.id}` });
+};
+
+window.downloadSelectedItems = async function () {
+  const items = Object.values(dlState.selected);
+  if (items.length === 0) return;
+  await startDownloadReq('/api/download/items', { items, label: `Selected (${items.length})` });
+  if (dlState.selectMode) toggleSelectMode();
+};
+
+window.downloadArtistAll = async function (tagName) {
+  if (!tagName) return;
+  if (!confirm(`Download all illustrations for "${tagName}" (original quality, 4x parallel)?`)) return;
+  await startDownloadReq('/api/download/artist', { tag_name: tagName });
+};
+
+async function startDownloadReq(path, body) {
+  try {
+    const res = await apiFetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || 'Failed to start download');
+    startDownloadPolling();
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+function startDownloadPolling() {
+  if (dlState.timer) clearInterval(dlState.timer);
+  const tick = async () => {
+    try {
+      const s = await apiFetch('/api/download/status').then(r => r.json());
+      renderDownloadPill(s);
+      if (!s.active) { clearInterval(dlState.timer); dlState.timer = null; }
+    } catch {}
+  };
+  tick();
+  dlState.timer = setInterval(tick, 600);
+}
+
+function renderDownloadPill(s) {
+  let pill = document.getElementById('download-progress-pill');
+  if (!s.active && !s.done) { pill?.remove(); return; }
+  if (!pill) {
+    pill = document.createElement('div');
+    pill.id = 'download-progress-pill';
+    pill.className = 'fixed bottom-16 right-3 left-3 sm:left-auto sm:w-80 z-50 bg-white border border-[#bcd6ff] shadow-xl rounded-lg p-3 text-xs space-y-1.5';
+    document.body.appendChild(pill);
+  }
+  const doneCount = s.completed + s.skipped + s.failed;
+  const pct = s.total > 0 ? Math.min(100, Math.round((doneCount / s.total) * 100)) : 0;
+  pill.innerHTML = `
+    <div class="flex items-center justify-between gap-2">
+      <span class="font-bold text-[#0058c7] truncate">${esc(s.label || 'Downloading...')}</span>
+      ${s.active
+        ? `<button onclick="apiFetch('/api/download/cancel',{method:'POST'})" class="text-red-500 font-semibold cursor-pointer">Cancel</button>`
+        : `<button onclick="apiFetch('/api/download/dismiss',{method:'POST'}).then(()=>document.getElementById('download-progress-pill')?.remove())" class="text-slate-400 font-bold text-sm cursor-pointer">&times;</button>`
+      }
+    </div>
+    <div class="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+      <div class="h-full bg-[#006ffa] transition-all" style="width:${pct}%"></div>
+    </div>
+    <div class="text-slate-600 flex justify-between">
+      <span>Saved: <b>${s.completed}</b> • Skip: ${s.skipped} • Fail: ${s.failed}</span>
+      <span>${s.total > 0 ? `${doneCount}/${s.total}` : '...'}</span>
+    </div>
+    ${s.last_error ? `<div class="text-red-500 truncate">${esc(s.last_error)}</div>` : ''}
+  `;
+}
