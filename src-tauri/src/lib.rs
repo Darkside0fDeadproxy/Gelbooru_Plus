@@ -725,7 +725,8 @@ pub fn run() {
             db.seed_env_if_empty(&env_key, &env_uid, env_poll);
 
             let client = reqwest::Client::builder()
-                .timeout(Duration::from_secs(30))
+                .connect_timeout(Duration::from_secs(15))
+                .read_timeout(Duration::from_secs(45))
                 .build()
                 .expect("Failed to build HTTP client");
 
