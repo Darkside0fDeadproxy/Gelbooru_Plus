@@ -38,21 +38,28 @@ jobs:
 
       - name: Init & Build Tauri Android APK
         env:
-            NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
-            ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+          NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
         run: |
           cargo tauri android init --ci
           cargo tauri icon icon.svg
           mkdir -p src-tauri/gen/android/app/src/main/java/com/gelbooruplus/app
           cp android/MediaSaver.java src-tauri/gen/android/app/src/main/java/com/gelbooruplus/app/MediaSaver.java
-          echo '-keep class com.gelbooruplus.app.MediaSaver { *; }' >> src-tauri/gen/android/app/proguard-rules.pro
+          printf '\n-keep class com.gelbooruplus.app.MediaSaver { *; }\n' >> src-tauri/gen/android/app/proguard-rules.pro
+          sed -i 's/isMinifyEnabled = true/isMinifyEnabled = false/g' src-tauri/gen/android/app/build.gradle.kts
+          sed -i 's/isShrinkResources = true/isShrinkResources = false/g' src-tauri/gen/android/app/build.gradle.kts
           sed -i 's|usesCleartextTraffic="${usesCleartextTraffic}"|usesCleartextTraffic="true"|g' src-tauri/gen/android/app/src/main/AndroidManifest.xml
+          grep -n -E "isMinifyEnabled|isShrinkResources" src-tauri/gen/android/app/build.gradle.kts || true
+          tail -n 5 src-tauri/gen/android/app/proguard-rules.pro || true
           cargo tauri android build --apk --target aarch64 --ci
 
       - name: Sign Release APK
         run: |
           keytool -genkeypair -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=GelbooruPlus,O=GelbooruPlus,C=ID"
           RAW_APK=$(find src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)
+          mkdir -p /tmp/dexcheck && unzip -o -q "$RAW_APK" "classes*.dex" -d /tmp/dexcheck
+          "$ANDROID_HOME/build-tools/34.0.0/dexdump" /tmp/dexcheck/*.dex | grep -E "MediaSaver|saveFileToGallery|existsInGallery" || echo "WARNING: MediaSaver not found in DEX"
+          rm -rf /tmp/dexcheck
           "$ANDROID_HOME/build-tools/34.0.0/zipalign" -p -f 4 "$RAW_APK" aligned.apk
           "$ANDROID_HOME/build-tools/34.0.0/apksigner" sign --ks debug.keystore --ks-pass pass:android --ks-key-alias androiddebugkey --key-pass pass:android --out gelbooru-plus.apk aligned.apk
 
