@@ -27,11 +27,8 @@ public class MediaSaver {
     public static boolean existsInGallery(Context ctx, String fileName, boolean isVideo, String subFolder) {
         String sub = cleanSub(subFolder);
         if (Build.VERSION.SDK_INT >= 29) {
-            String baseRel = isVideo ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES;
-            String relPath = baseRel + "/GelbooruPlus" + (sub.isEmpty() ? "/" : "/" + sub + "/");
-            Uri collection = isVideo
-                    ? MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                    : MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+            String relPath = Environment.DIRECTORY_DOWNLOADS + "/GelbooruPlus" + (sub.isEmpty() ? "/" : "/" + sub + "/");
+            Uri collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
             String[] proj = { MediaStore.MediaColumns._ID };
             String sel = MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " + MediaStore.MediaColumns.RELATIVE_PATH + "=?";
             String[] args = { fileName, relPath };
@@ -41,9 +38,7 @@ public class MediaSaver {
                 return false;
             }
         } else {
-            File base = Environment.getExternalStoragePublicDirectory(
-                    isVideo ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES
-            );
+            File base = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
             File dir = sub.isEmpty() ? new File(base, "GelbooruPlus") : new File(new File(base, "GelbooruPlus"), sub);
             return new File(dir, fileName).exists();
         }
@@ -60,20 +55,16 @@ public class MediaSaver {
         try {
             if (!srcFile.exists()) return "ERR:Source file missing";
             String mime = (mimeType == null || mimeType.isEmpty()) ? "application/octet-stream" : mimeType;
-            boolean isVideo = mime.startsWith("video/");
             String sub = cleanSub(subFolder);
 
-            if (existsInGallery(ctx, fileName, isVideo, sub)) {
+            if (existsInGallery(ctx, fileName, mime.startsWith("video/"), sub)) {
                 srcFile.delete();
                 return "SKIPPED";
             }
 
             if (Build.VERSION.SDK_INT >= 29) {
-                String baseRel = isVideo ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES;
-                String relPath = baseRel + "/GelbooruPlus" + (sub.isEmpty() ? "" : "/" + sub);
-                Uri collection = isVideo
-                        ? MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-                        : MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+                String relPath = Environment.DIRECTORY_DOWNLOADS + "/GelbooruPlus" + (sub.isEmpty() ? "" : "/" + sub);
+                Uri collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
 
                 ContentValues values = new ContentValues();
                 values.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
@@ -112,9 +103,7 @@ public class MediaSaver {
                 srcFile.delete();
                 return "SAVED";
             } else {
-                File base = Environment.getExternalStoragePublicDirectory(
-                        isVideo ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES
-                );
+                File base = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
                 File dir = sub.isEmpty() ? new File(base, "GelbooruPlus") : new File(new File(base, "GelbooruPlus"), sub);
                 if (!dir.exists()) dir.mkdirs();
                 File dst = new File(dir, fileName);
