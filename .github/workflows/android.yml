@@ -41,16 +41,12 @@ jobs:
             NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
             ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
         run: |
-           cargo tauri android init --ci
-           cargo tauri icon icon.svg
-           cargo tauri android init --ci
-           cargo tauri icon icon.svg
-           mkdir -p src-tauri/gen/android/app/src/main/java/com/gelbooruplus/app
-           cp android/MediaSaver.java src-tauri/gen/android/app/src/main/java/com/gelbooruplus/app/MediaSaver.java
-           sed -i 's|usesCleartextTraffic="${usesCleartextTraffic}"|usesCleartextTraffic="true"|g' src-tauri/gen/android/app/src/main/AndroidManifest.xml
-           cargo tauri android build --apk --target aarch64 --ci
-           sed -i 's|usesCleartextTraffic="${usesCleartextTraffic}"|usesCleartextTraffic="true"|g' src-tauri/gen/android/app/src/main/AndroidManifest.xml
-           cargo tauri android build --apk --target aarch64 --ci
+          cargo tauri android init --ci
+          cargo tauri icon icon.svg
+          mkdir -p src-tauri/gen/android/app/src/main/java/com/gelbooruplus/app
+          cp android/MediaSaver.java src-tauri/gen/android/app/src/main/java/com/gelbooruplus/app/MediaSaver.java
+          sed -i 's|usesCleartextTraffic="${usesCleartextTraffic}"|usesCleartextTraffic="true"|g' src-tauri/gen/android/app/src/main/AndroidManifest.xml
+          cargo tauri android build --apk --target aarch64 --ci
 
       - name: Sign Release APK
         run: |
