@@ -1,5 +1,6 @@
 mod db;
 mod gelbooru;
+mod downloader;
 
 use axum::{
     body::{Body, Bytes},
@@ -30,6 +31,7 @@ struct AppState {
     db: Arc<Db>,
     client: reqwest::Client,
     app_handle: tauri::AppHandle,
+    downloader: downloader::DownloadManager,
 }
 
 struct AppPort(u16);
@@ -448,6 +450,61 @@ async fn api_following_check(State(st): State<AppState>) -> Json<Value> {
     let (checked, updates) = gelbooru::run_following_update_check(&st.client, &st.db).await;
     notify_artist_updates(&st.app_handle, &updates);
     Json(json!({ "ok": true, "checked": checked, "updated": updates.len() }))
+    #[derive(Deserialize)]
+struct DownloadItemsBody {
+    items: Vec<downloader::DownloadItem>,
+    label: Option<String>,
+}
+
+async fn api_download_items(
+    State(st): State<AppState>,
+    Json(body): Json<DownloadItemsBody>,
+) -> Response {
+    let label = body
+        .label
+        .unwrap_or_else(|| format!("Selected ({})", body.items.len()));
+    match st
+        .downloader
+        .start_items(st.app_handle.clone(), st.client.clone(), body.items, label)
+    {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => json_err(StatusCode::CONFLICT, e),
+    }
+}
+
+#[derive(Deserialize)]
+struct DownloadArtistBody {
+    tag_name: String,
+}
+
+async fn api_download_artist(
+    State(st): State<AppState>,
+    Json(body): Json<DownloadArtistBody>,
+) -> Response {
+    match st.downloader.start_artist_bulk(
+        st.app_handle.clone(),
+        st.db.clone(),
+        st.client.clone(),
+        body.tag_name,
+    ) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Err(e) => json_err(StatusCode::CONFLICT, e),
+    }
+}
+
+async fn api_download_status(State(st): State<AppState>) -> Json<Value> {
+    Json(json!(st.downloader.get_status()))
+}
+
+async fn api_download_cancel(State(st): State<AppState>) -> Json<Value> {
+    st.downloader.cancel();
+    Json(json!({ "ok": true }))
+}
+
+async fn api_download_dismiss(State(st): State<AppState>) -> Json<Value> {
+    st.downloader.dismiss();
+    Json(json!({ "ok": true }))
+}
 }
 
 async fn api_favorites_list(
@@ -675,6 +732,7 @@ pub fn run() {
                 db: db.clone(),
                 client: client.clone(),
                 app_handle: app.handle().clone(),
+                downloader: downloader::DownloadManager::new(),
             };
 
             let router = Router::new()
@@ -702,6 +760,11 @@ pub fn run() {
                 .route("/api/backup/import", post(api_backup_import))
                 .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
                 .layer(CorsLayer::permissive())
+                .route("/api/download/items", post(api_download_items))
+                .route("/api/download/artist", post(api_download_artist))
+                .route("/api/download/status", get(api_download_status))
+                .route("/api/download/cancel", post(api_download_cancel))
+                .route("/api/download/dismiss", post(api_download_dismiss))
                 .with_state(state);
 
             tauri::async_runtime::spawn(async move {
