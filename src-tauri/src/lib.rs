@@ -450,6 +450,8 @@ async fn api_following_check(State(st): State<AppState>) -> Json<Value> {
     let (checked, updates) = gelbooru::run_following_update_check(&st.client, &st.db).await;
     notify_artist_updates(&st.app_handle, &updates);
     Json(json!({ "ok": true, "checked": checked, "updated": updates.len() }))
+}
+
     #[derive(Deserialize)]
 struct DownloadItemsBody {
     items: Vec<downloader::DownloadItem>,
@@ -504,7 +506,6 @@ async fn api_download_cancel(State(st): State<AppState>) -> Json<Value> {
 async fn api_download_dismiss(State(st): State<AppState>) -> Json<Value> {
     st.downloader.dismiss();
     Json(json!({ "ok": true }))
-}
 }
 
 async fn api_favorites_list(
@@ -757,14 +758,13 @@ pub fn run() {
                 .route("/api/account/favorites", get(api_account_favorites))
                 .route("/api/account/import-favorites", post(api_account_import))
                 .route("/api/backup/export", get(api_backup_export))
-                .route("/api/backup/import", post(api_backup_import))
-                .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
-                .layer(CorsLayer::permissive())
                 .route("/api/download/items", post(api_download_items))
                 .route("/api/download/artist", post(api_download_artist))
                 .route("/api/download/status", get(api_download_status))
                 .route("/api/download/cancel", post(api_download_cancel))
                 .route("/api/download/dismiss", post(api_download_dismiss))
+                .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
+                .layer(CorsLayer::permissive())
                 .with_state(state);
 
             tauri::async_runtime::spawn(async move {
