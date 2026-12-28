@@ -326,8 +326,13 @@ async fn download_one(
             let _ = tokio::fs::remove_file(&tmp_path).await;
             return Ok(SaveOutcome::Cancelled);
         }
-        let chunk = chunk_res.map_err(|e| e.to_string())?;
-        file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+        let chunk = chunk_res.map_err(|e| {
+            use std::error::Error;
+            match e.source() {
+                Some(src) => format!("{e}: {src}"),
+                None => e.to_string(),
+            }
+        })?;
     }
     file.flush().await.map_err(|e| e.to_string())?;
     drop(file);
